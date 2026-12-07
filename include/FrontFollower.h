@@ -14,6 +14,10 @@
 //                       command that still moves this rover - kSlowFloorCmd in main.cpp)
 //   <= 0.3 m            STOP: target 0, MotorRamp brings the rover down on its NORMAL S-curve
 //                       (no cut). Drives on when the gap is kRestartMm again.
+// 2026-12-03 (v2b): the 0.3 m is now where the rover STANDS. The stop starts kRollMm earlier
+//   (0.5 m), because the rover rolls on ~17-24 cm from the crawl (tests 3-5: stop at 30 cm, stood
+//   at ~15-20 cm). Speed now falls to the crawl at 0.5 m instead of 0.3 m. kNoseMm 150 -> 70
+//   (measured), kRestartMm 500 -> 700 (keeps 0.2 m between stop and restart).
 //
 // The same for other rovers and for people. The gap is measured with the LiDAR in the rover's
 // own corridor (rover width + kMarginMm each side), so something a little to the side of the
@@ -33,12 +37,13 @@
 // the speed law with a fake LiDAR). Not run on the rover.
 class FrontFollower {
 public:
-  // LiDAR centre -> rover front. PLACEHOLDER: measure. 150 mm is the value ObstacleBypass already
-  // assumes for "ahead of the rover" (pathBlocked, x > 150).
-  static constexpr float    kNoseMm       = 150.0f;
+  // LiDAR centre -> rover front. 2026-12-03: 150 PLACEHOLDER -> ObstacleBypass::kNoseMm (70, measured)
+  static constexpr float    kNoseMm       = ObstacleBypass::kNoseMm;
   static constexpr float    kSlowMm       = 1000.0f; // team: start slowing at 1 m from the front
-  static constexpr float    kStopMm       = 300.0f;  // team: stop (smooth) at 30 cm from the front
-  static constexpr float    kRestartMm    = 500.0f;  // PROVISIONAL: drive on again at this gap
+  static constexpr float    kStopMm       = 300.0f;  // team: rover STANDS 30 cm from it (front)
+  static constexpr float    kRollMm       = ObstacleBypass::kStopRollMm;   // 200, measured roll-on
+  static constexpr float    kStopAtMm     = kStopMm + kRollMm;  // 2026-12-03: start the stop here
+  static constexpr float    kRestartMm    = 700.0f;  // PROVISIONAL: drive on again (was 500)
   static constexpr float    kFloorCmd     = 0.22f;   // = kSlowFloorCmd (main.cpp), runs Z1-R3
   static constexpr float    kWallWidthMm  = ObstacleBypass::kWallWidthMm;   // 1.5 m
   static constexpr float    kClusterGapMm = ObstacleBypass::kClusterGapMm;  // 0.3 m
@@ -61,7 +66,7 @@ public:
 
     State st;
     if (_state == State::STOP && g < kRestartMm) st = State::STOP;       // hysteresis
-    else if (g <= kStopMm) st = State::STOP;
+    else if (g <= kStopAtMm) st = State::STOP;
     else if (g < kSlowMm) st = State::SLOWING;
     else st = State::FREE;
 
@@ -89,7 +94,7 @@ public:
     if (l < 0.0f || r < 0.0f) return;                       // forward only
     const float m = fmaxf(l, r);
     if (m <= kFloorCmd) return;
-    const float k = constrain((_gap - kStopMm) / (kSlowMm - kStopMm), 0.0f, 1.0f);
+    const float k = constrain((_gap - kStopAtMm) / (kSlowMm - kStopAtMm), 0.0f, 1.0f);
     const float cap = kFloorCmd + (m - kFloorCmd) * k;
     if (m > cap) { l *= cap / m; r *= cap / m; }
   }
@@ -115,7 +120,7 @@ private:
     for (int a = -60; a <= 60; ++a) {
       float x, y; uint16_t mm;
       xy(s, a, x, y, mm);
-      if (mm < 200 || mm > kRangeMm || x < 150.0f || fabsf(y) > kCorridorMm) continue;
+      if (mm < 200 || mm > kRangeMm || x < kNoseMm || fabsf(y) > kCorridorMm) continue;   // v2b: 150 -> kNoseMm
       if (x < best) { best = x; seed = a; sx = x; sy = y; }
     }
     if (seed == 1000) return 1e9f;

@@ -5,7 +5,24 @@
 // =============================================================================================
 // ObstacleBypass - drive AROUND something that stays in the path (Team B4, 2026-11-20)
 // =============================================================================================
-// Current behaviour (v10, 2026-11-28; the dated notes below are the change history):
+// CURRENT BEHAVIOUR (v12, 2026-12-02, team plan after campus tests 3-5; v12b 2026-12-03):
+//   1 slow down from 1 m (FrontFollower.h), stop softly so the rover STANDS 30 cm from it (WAIT)
+//   2 WAIT 3 s: driving away -> follow, no bypass; gone -> drive on; standing -> bypass
+//   3 BACK FIRST: straight back on the current heading (IMU), at least kReverseMinMm (50 cm),
+//     until the obstacle is kOutRoomMm ahead (room for this rover's wide forward curve), at most
+//     kReverseBudgetMm; ends early if something is behind (LiDAR) or the rover does not move
+//   4 CHECK: measure both sides with the LiDAR. LEFT first (kPreferLeft); left blocked -> RIGHT;
+//     both blocked -> wait and look again every 3 s
+//   5 OUT: forward curve to route +-45 deg and on at 45 deg until the rover's side is clear of the
+//     obstacle edge (tracked with the LiDAR), the planned shift is reached or a wall is 40 cm away
+//   6 PASS: straight on the route heading until the WHOLE obstacle is behind the rover (kBehindMm)
+//   7 BACK: 45 deg the other way (right if it went out left) towards the route line, until only
+//     kAlignLeadMm sideways is left (the straightening curve covers that)
+//   8 ALIGN: straighten to the route heading -> the navigator takes over (same leg)
+//   Own path blocked on the way out: back straight another kRetryBackMm while budget lasts, else
+//   wait. No turning on the spot: both sides keep the same sign (or one side 0).
+// History of earlier versions below (v10 text first).
+// v10 behaviour (2026-11-28):
 //   WAIT   something in the rover's corridor within kDecideMm (v10: 30 cm from the rover's
 //          front, as FrontFollower.h) stops it softly (normal S-curve ramp).
 //          It goes away within kWaitMs (3 s): the navigator drives on, no bypass.
@@ -103,6 +120,17 @@
 //   - reverse curve nose-left: right side 0 instead of -0.05
 //   - both sides free: RIGHT (unless that way is > 0.5 m longer); going right needs only the final
 //     straightening as a right turn
+// 2026-12-03 (v12b, rover measured with the CAS box, team photos 3 Dec):
+//   - kHalfWidthMm 150 -> 85: widest part ~16 cm (power-bank tray) + ~1 cm holder on the left side
+//   - kNoseMm 70 (new, was a 150 placeholder in FrontFollower.h): LiDAR centre -> box front ~7 cm
+//   - kStopRollMm 200 (new): the rover rolls on ~17-24 cm after the stop from the 0.22 crawl (it
+//     stood at 21-28 cm LiDAR after a stop at 45 cm in tests 3-5). The stop now starts that much
+//     earlier, so it STANDS ~30 cm from the obstacle: kDecideMm 450 -> 570 (300 + 200 + 70),
+//     kRestartMm 650 -> 770 (FrontFollower 700 + 70)
+//   - kMinSideRoomMm 900: with the narrower rover the side-room check alone would drop from
+//     0.9 m to 0.77 m; the 45 deg curve still needs 0.9 m (host simulation: a 0.8 m gap between a
+//     person and a wall was taken and the rover got stuck at the wall). Kept at the old 0.9 m.
+//   Measurements read from photos (+-1 cm). Compiled + host simulation only, not run on the rover.
 // 2026-11-28 (v9, several rovers on the same route): a rover driving ahead was treated like a
 //   fixed obstacle: stop at 1.8 m, and after 3 s a bypass around something that moves (the
 //   tracking and PASS assume it stands still). Now WAIT tells driving away / coming closer /
@@ -115,6 +143,38 @@
 //   metre sideways. From 30 cm the bypass starts with the reverse curve (50 cm budget) and will
 //   often end in BLOCKED (stand, look again every 3 s). Known and accepted for now.
 // v9/v10: compiled only (host syntax check + host test with a fake LiDAR), not run on the rover.
+// 2026-12-01 (v11, campus test 3 + serial reverse tests, team go-ahead):
+//   Test 3: the reverse curve (-0.35 / 0) moved the rover 8 cm / 4 deg, then it stood still for
+//   4 s while the box still sent -0.35 (right wheels on the tactile strip ridges, video). The
+//   wheel estimate counted that as "50 cm used", so it gave up and stood (BLOCKED). The same
+//   command turned it 65 deg on plain paving (serial d tests), so the setting stays.
+//   - STALL GUARD (reverse): neither the LiDAR distance to the obstacle (kStallMoveMm) nor the
+//     heading (kStallTurnDeg) changes for kStallMs while the applied reverse command is at
+//     least kStallArmCmd -> target 0 (normal S-curve stop), stand kStallPauseMs.
+//   - FALLBACK after a stalled reverse CURVE: straight back, both sides -kReverseCmd, heading
+//     held by the IMU (needs no sideways slide), until the reverse budget (50 cm) is used or the
+//     obstacle is kBackToMm from the LiDAR,
+//     then the forward S-curve out (OUT). Straight back stalls too -> BLOCKED (stand, look again).
+//   - the reverse budget counts the MEASURED distance only (LiDAR). The wheel estimate is kept
+//     only as an upper limit (kSwingMaxMm).
+//   - RAMP RULE: the pitch is averaged while the rover stands in WAIT. Tilted kRampDeg or more
+//     against the level taken at the run start (setLevelPitch, main.cpp fix 33): no bypass,
+//     stand and wait until the path is free (as on stretches without an allowed side).
+//   v11: COMPILED + host-tested with a fake LiDAR/IMU only. Not run on the rover.
+// 2026-12-01 (v11b, campus test 4): the stall guard and the LiDAR budget worked; the reverse
+//   curve nose RIGHT (-0.05 / -0.35) used the 50 cm but turned only 12 deg, so the forward
+//   curve met the person ("own path blocked") and it waited. kSwingInnerCmd 0.05 -> 0.00
+//   (see the constant). Both reverse curves now keep their inner side stopped.
+// 2026-12-01 (v11c, team decision): ramp rule switched OFF (kRampRuleOn = false). On a ramp the
+//   rover also does the reverse curve and the bypass. Risk accepted: sliding downhill while
+//   curving, and a reverse uphill may not move it (then the stall guard stops it and it waits).
+// 2026-12-02 (v12, team plan, see CURRENT BEHAVIOUR at the top): test 5 - the reverse curve got
+//   stuck again (0 / -0.35: 10 cm, 4.5 deg), the stall guard and the straight back (48 cm) worked,
+//   but from ~1 m the forward curve turned only ~10 deg before "own path blocked". Now: straight
+//   back FIRST (no reverse curve; kStraightBackFirst), back until there is room for the forward
+//   curve, LEFT first, curve back only when the obstacle is completely BEHIND the rover, and
+//   drive back at 45 deg until close to the route line before straightening.
+//   v12: COMPILED + host simulation with a fake LiDAR only. Not run on the rover.
 // Status: COMPILED ONLY (host simulation on an invented layout). Not run on the rover yet.
 // v7: simulated with three turning models; not run on the rover.
 class ObstacleBypass {
@@ -128,7 +188,8 @@ public:
   static constexpr uint32_t kWaitMs        = 3000;  // blocked this long -> act (team decision)
   // 2026-11-28 (v10): 1800 -> 450 = FrontFollower kStopMm 300 + kNoseMm 150 (LiDAR centre to the
   // rover's front, PLACEHOLDER). Distances here are from the LiDAR.
-  static constexpr uint16_t kDecideMm      = 450;   // 2026-11-21 PROVISIONAL: stop here to go around
+  // 2026-12-03 (v12b): 450 -> 570 = 300 (stand here, team) + kStopRollMm 200 + kNoseMm 70
+  static constexpr uint16_t kDecideMm      = 570;   // LiDAR distance: start the stop here
   static constexpr float    kOnRouteDeg    = 20.0f; // 2026-11-21 PROVISIONAL: heading near the route
   static constexpr float    kWallWidthMm   = 1500.0f; // 2026-11-21 PROVISIONAL: wider = a wall
   static constexpr uint32_t kCheckMs       = 800;   // stand still before measuring
@@ -140,8 +201,9 @@ public:
   // 2026-11-28 (v9): moving or standing? Judged on the stopped rover during WAIT.
   static constexpr uint32_t kSettleMs   = 1000;    // PROVISIONAL: rover still rolling out of the ramp
   static constexpr float    kMovingMm   = 150.0f;  // PROVISIONAL: gap change that counts as moving
-  static constexpr float    kRestartMm  = 650.0f;  // PROVISIONAL: driving away: drive on at this gap
+  static constexpr float    kRestartMm  = 770.0f;  // PROVISIONAL: driving away: drive on at this gap
                                                    // (v10: 2300 -> 650 = FrontFollower 500 + 150)
+                                                   // (v12b: 650 -> 770 = FrontFollower 700 + 70)
   // ---- motion (PROVISIONAL) ------------------------------------------------------------------
   static constexpr float kForwardCmd  = 0.22f;   // 2026-11-21: 0.20 -> 0.22, outer side 0.35
   static constexpr float kReverseCmd  = 0.25f;   // 2026-11-21: 0.15 did not move the rover
@@ -149,19 +211,32 @@ public:
   static constexpr float kBackAngleDeg = 45.0f;    // 2026-11-22: team: back by the same 45 degrees
   static constexpr float kRejoinLatMm = 150.0f;    // 2026-11-22: only a tiny shift: just straighten
   static constexpr float kWallLimitMm = 400.0f;    // 2026-11-22: team: rover side to wall, moving out
-  static constexpr float kReverseBudgetMm = 500.0f; // 2026-11-21: team: at most 50 cm back per obstacle
+  // 2026-12-02 (v12): 500 -> 1000. The team minimum is 50 cm (kReverseMinMm); the rover backs on
+  // until kOutRoomMm so its wide forward curve fits (tests 4/5: from ~1 m it could not get round).
+  static constexpr float kReverseBudgetMm = 1200.0f; // PROVISIONAL: most reversing per obstacle
   // 2026-11-21 (campus test: the S-curve did not turn enough): gain 0.05 -> 0.06; the clamp
   // stays 0.15 so the outer side never exceeds the 0.35 turn limit (0.20 + 0.15)
   // 2026-11-21: clamp 0.15 -> 0.13 with the forward 0.22 (outer side still 0.35)
   static constexpr float kHeadingGain = 0.06f, kHeadingClamp = 0.13f, kHeadingDeadDeg = 1.0f;
   static constexpr float kAlignDoneDeg = 5.0f;
   // ---- geometry (PLACEHOLDER: measure the rover WITH the CAS box) ------------------------------
-  static constexpr float kHalfWidthMm  = 150.0f;  // PLACEHOLDER half the widest part
+  // 2026-12-03 (v12b): 150 PLACEHOLDER -> 85 MEASURED (photo, +-1 cm): widest ~16 cm + holder
+  static constexpr float kHalfWidthMm  = 85.0f;   // half the widest part, LiDAR centre line
+  static constexpr float kNoseMm       = 70.0f;   // MEASURED (photo, +-1 cm): LiDAR centre -> box front
+  static constexpr float kStopRollMm   = 200.0f;  // MEASURED (tests 3-5): roll-on after the stop
+                                                  // from the 0.22 crawl (17-24 cm)
+  static constexpr float kMinSideRoomMm = 900.0f; // v12b: side gap needed at least (old 2*350+200)
   static constexpr float kMarginMm     = 200.0f;  // PROVISIONAL free space each side of the rover
   static constexpr float kClusterGapMm = 300.0f;  // PROVISIONAL: points closer = same object
   // SWING: reverse curve towards the chosen side (2026-11-21, PROVISIONAL)
   static constexpr float kSwingOuterCmd = 0.35f;   // = turn limit
-  static constexpr float kSwingInnerCmd = 0.05f;
+  // 2026-12-01 (v11b, test 4 + serial tests on plain paving): inner side 0.05 -> 0.00.
+  //   -0.05 / -0.35 (nose right, test 4): only 12 deg turned while the 50 cm budget was used up
+  //   -0.10 / -0.35 (serial d):  18 deg in 5 s
+  //    0.00 / -0.35 (serial d):  76 deg in 5 s   <- inner side stopped turns ~4-6x more
+  //   -0.35 /  0.00 (serial d):  65 deg in 5 s   (nose left, kSwingInnerLeftCmd, already 0)
+  //   One side stopped, the other reversing: not a turn on the spot (no side runs forwards).
+  static constexpr float kSwingInnerCmd = 0.0f;
   // 2026-11-23 (v8, campus logs Z1-R1..R4): this rover's LEFT drive is much weaker than its right.
   //   forward 0.09 / 0.35 (left / right): turns LEFT ~3.8 deg/s
   //   forward 0.35 / 0.09: does NOT turn right at all (R1: 37 s, R3: 25 s, R4: 14 s, heading held)
@@ -170,7 +245,7 @@ public:
   // So for a right turn the right (inner) side must go down to 0, and the right side is preferred
   // for the bypass: its turns are the reverse curve nose-right and forward LEFT turns (strong side).
   static constexpr bool  kWeakLeft      = true;    // MEASURED 2026-11-23 (logs above)
-  static constexpr bool  kPreferRight   = true;    // 2026-11-23: both sides free -> RIGHT (see plan)
+  static constexpr bool  kPreferRight   = false;   // 2026-11-23 true; 2026-12-02 (v12) false: kPreferLeft
   static constexpr float kSwingInnerLeftCmd = 0.0f; // nose-left reverse curve: right side stopped
   static constexpr float kSwingMaxMm    = 1500.0f; // dead-reckoned backwards travel limit (the
                                                    // estimate runs ahead of this slow rover)
@@ -193,6 +268,54 @@ public:
   static constexpr float kPassMaxMm    = 5000.0f; // long obstacle: go back to the line anyway
   static constexpr float kSweepMm      = 700.0f;  // own path check, ahead of the rover
   static constexpr float kMPerSecPerCmd = 1.03f;  // PLACEHOLDER, same as the navigators
+  // ---- v11 (2026-12-01): stall guard, straight-back fallback, ramp rule ------------------------
+  static constexpr uint32_t kStallMs      = 1500;  // PROVISIONAL: no movement this long -> stalled
+  static constexpr float    kStallMoveMm  = 30.0f; // PROVISIONAL: LiDAR distance change = moving
+  static constexpr float    kStallTurnDeg = 2.0f;  // PROVISIONAL: heading change = moving
+  static constexpr float    kStallArmCmd  = 0.20f; // PROVISIONAL: watch only once the APPLIED
+                                                   // command is this big (the ramp builds up first)
+  static constexpr uint32_t kStallPauseMs = 1500;  // stand after a stall (normal S-curve stop)
+  static constexpr float    kBackToMm     = 1000.0f; // PROVISIONAL: straight back up to this LiDAR
+                                                     // distance; in practice the 50 cm budget ends
+                                                     // it first. Must stay above kSweepMm (700):
+                                                     // the own-path box would block OUT at once
+                                                     // (650 did - found in review 2026-12-01)
+  static constexpr float    kRampDeg      = 3.0f;  // PROVISIONAL: tilt that counts as a ramp
+                                                   // (test 1 ramp -4.9 deg; standing on flat
+                                                   // paving: within +-0.5 deg of the start)
+  static constexpr uint16_t kRampMinSamples = 20;  // averaged while standing in WAIT
+  // v11c (2026-12-01, team decision): the ramp rule is OFF - the rover reverses and drives around
+  // the obstacle on a ramp too (the stall guard still stops it if it cannot move there).
+  // true = old v11 behaviour (on a ramp only wait). The tilt is still measured.
+  static constexpr bool     kRampRuleOn   = false;
+  // ---- v12 (2026-12-02, team plan) --------------------------------------------------------------
+  static constexpr bool  kStraightBackFirst = true;   // straight back first (false = v11 reverse curve)
+  static constexpr float kReverseMinMm  = 500.0f;     // team: back at least 50 cm
+  static constexpr float kOutRoomMm     = 1300.0f;    // PROVISIONAL: obstacle this far ahead (LiDAR,
+                                                      // in the rover's corridor) before curving out.
+                                                      // Host simulation: a 45 deg forward curve with
+                                                      // the inner side at 0 needs ~1.1-1.3 m to get
+                                                      // the rover beside a person in the path
+  static constexpr bool  kPreferLeft    = true;       // team: LEFT first, right only if left blocked
+  static constexpr float kBehindMm      = 250.0f;     // PLACEHOLDER: obstacle's far edge this far
+                                                      // behind the LiDAR = behind the rover's rear
+  static constexpr float kAlignLeadMm   = 300.0f;     // PROVISIONAL: sideways left to the route line
+                                                      // when straightening starts (the curve covers it)
+  static constexpr uint32_t kBackMaxMs  = 12000;      // PROVISIONAL: BACK at 45 deg at most this long
+  // v12: forward LEFT turns also take the inner (left) side down to 0 at full correction (0 / 0.35),
+  // as the right turns do since v8 (kWeakLeft). Serial tests 1 Dec: one side stopped turns
+  // 65-76 deg in 5 s, with the inner side at 0.10 only 18 deg. Not a turn on the spot.
+  static constexpr bool  kInnerToZeroLeft = true;
+
+  // v11: level pitch, taken by main.cpp once per run while the rover stands at the start.
+  // Not cleared by reset() (that runs on every pass outside a straight stretch).
+  void setLevelPitch(float deg) {
+    if (isfinite(deg)) { _pitchLevel = deg; _pitchLevelSet = true; }
+  }
+  bool onRampNow() const {
+    return _pitchLevelSet && _pitchN >= kRampMinSamples &&
+           fabsf(_pitchSum / _pitchN - _pitchLevel) >= kRampDeg;
+  }
 
   void reset() {
     _state = State::IDLE;
@@ -238,13 +361,14 @@ public:
         if (navFollowing && frontBlocked(s) && isfinite(routeYaw) &&
             fabsf(wrapDeg(yaw - routeYaw)) <= kOnRouteDeg) {
           _state = State::WAIT; _since = now; _waitLogged = false;
+          _pitchSum = 0.0f; _pitchN = 0;   // v11: ramp rule, averaged while standing
           // 2026-11-21: where going around is allowed, stop HERE (1.8 m) instead of at 1 m, so
           // the curve has room. Navigator paused, target 0, the ramp stops the rover softly.
           _waitHold = (sides != SIDE_NONE);
           _startMs = now;
           _leaderMoving = false;   // 2026-11-28 (v9)
           _gap0Set = false;
-          if (_waitHold) _event = "Obstacle in the path at 30 cm: stopping";
+          if (_waitHold) _event = "Obstacle in the path: stopping (to stand 30 cm before it)";
           return _waitHold;   // l = r = 0
         }
         return false;
@@ -272,6 +396,11 @@ public:
           return false;
         }
         if (_waitHold) {
+          // v11: pitch while the rover stands (after it has rolled out) -> ramp rule below
+          if (now - _since >= kSettleMs && isfinite(s.pitchDeg()) && _pitchN < 60000) {
+            _pitchSum += s.pitchDeg();
+            ++_pitchN;
+          }
           // 2026-11-28 (v9): driving away, coming closer or standing still? Measured on the
           // stopped rover (after kSettleMs), on the nearest thing in the corridor ahead.
           if (now - _since < kSettleMs) return true;
@@ -307,6 +436,18 @@ public:
         } else if (now - _since < kWaitMs) {
           return false;
         }
+        // v11: on a ramp no bypass (turning on a slope slides the rover downhill, reversing
+        // uphill may not move it, the tilted LiDAR scan can see the slope). Stand and wait; the
+        // "went away" check at the top of WAIT hands back to the navigator when the path is free.
+        if (kRampRuleOn && _waitHold && onRampNow()) {
+          if (!_waitLogged) {
+            _waitLogged = true;
+            snprintf(_evBuf, sizeof _evBuf, "Obstacle on a ramp (tilt %.1f deg): no bypass, waiting",
+                     _pitchSum / _pitchN - _pitchLevel);
+            _event = _evBuf;
+          }
+          return true;
+        }
         if (sides == SIDE_NONE) {   // narrow / near steps: only waiting is allowed here
           if (!_waitLogged) { _waitLogged = true; _event = "Obstacle 3 s: no bypass on this stretch, waiting"; }
           return false;
@@ -319,8 +460,13 @@ public:
         _failed = 0;
         _blockedChecks = 0;
         _revBudget = kReverseBudgetMm;
-        _event = "Obstacle blocked 3 s: comparing left / right clearance";
-        enter(State::CHECK, now);      // 2026-11-21: no straight reverse first
+        if (kStraightBackFirst) {      // v12: make room first, then measure the sides
+          _event = "Obstacle blocked 3 s: backing straight to make room";
+          startBackFirst(s, now);
+        } else {
+          _event = "Obstacle blocked 3 s: comparing left / right clearance";
+          enter(State::CHECK, now);    // 2026-11-21: no straight reverse first
+        }
         break;
       }
 
@@ -352,19 +498,110 @@ public:
         const float want = wrapDeg(_route + _dir * lim);
         const float err = wrapDeg(want - yaw);       // + = still has to turn LEFT
         const bool rearBlocked = sectorMinMm(s, 150, 210) < kRearClearMm;
+        // 2026-11-21: backwards travel MEASURED: the obstacle's distance from the LiDAR grows by
+        // the reverse (turning about the rover centre hardly changes it).
+        const float nowDist = sectorMinMm(s, -60, 60);
+        const float measured = (_swingDist0 < 9e8f && nowDist < 9e8f) ? nowDist - _swingDist0 : 0.0f;
+        const float est = _swingFwd0 - _fwd;            // dead-reckoned mm backwards
+        // v11: only the MEASURED distance uses the budget (test 3: the estimate said 50 cm while
+        // the rover had moved 8 cm); the estimate is only an upper limit
+        const float used = fmaxf(measured, 0.0f);
+
+        // ---- v11: standing after a stall (target 0: MotorRamp stops the rover on its S-curve)
+        if (_swingMode == SW_PAUSE_BACK || _swingMode == SW_PAUSE_BLOCK || _swingMode == SW_PAUSE_CHECK) {
+          if (now - _pause0 < kStallPauseMs) break;                       // l = r = 0
+          if (_swingMode == SW_PAUSE_CHECK) {         // v12: measure the sides from where it stands
+            _backFirst = false;
+            enter(State::CHECK, now);
+            break;
+          }
+          if (_swingMode == SW_PAUSE_BLOCK) {
+            failSide();
+            toBlocked(now, "stuck while reversing");
+            break;
+          }
+          _swingMode = SW_BACK;                      // straight back from here
+          _backYaw = yaw;                            // hold the heading it got stuck at
+          _swingDist0 = nowDist;
+          _backStartMs = now;
+          _stallRefSet = false;
+          break;
+        }
+
+        // ---- v11: straight back (fallback after a stalled reverse curve)
+        if (_swingMode == SW_BACK && _backFirst) {
+          // v12: straight back FIRST. Distance = the obstacle's distance in the rover's corridor.
+          const float g = corridorGapMm(s);
+          const float usedF = (g < 9e8f && _swingDist0 < 9e8f) ? fmaxf(0.0f, g - _swingDist0) : 0.0f;
+          const bool gone = g >= 9e8f;                            // nothing in the corridor any more
+          const bool room = usedF >= kReverseMinMm && g >= kOutRoomMm;
+          const bool budgetUsed = usedF >= _revBudget;
+          if (gone || room || budgetUsed || rearBlocked || now - _backStartMs > kSwingMaxMs) {
+            _revBudget = fmaxf(0.0f, _revBudget - usedF);
+            snprintf(_evBuf, sizeof _evBuf, "Bypass: backed straight %.0f cm%s: measuring sides",
+                     usedF / 10.0f,
+                     gone ? " (path free)" : room ? "" : rearBlocked ? " (close behind)"
+                          : budgetUsed ? " (1 m used)" : " (time)");
+            _event = _evBuf;
+            _backFirst = false;
+            enter(State::CHECK, now);
+            break;
+          }
+          if (stalled(g, yaw, now)) {
+            _revBudget = fmaxf(0.0f, _revBudget - usedF);
+            _event = "Bypass: straight back not moving (1.5 s): stopping, measuring sides from here";
+            _swingMode = SW_PAUSE_CHECK;
+            _pause0 = now;
+            break;                                   // l = r = 0
+          }
+          heading(yaw, _backYaw, -kReverseCmd, l, r);
+          break;
+        }
+        if (_swingMode == SW_BACK) {
+          const bool reached = nowDist < 9e8f && nowDist >= kBackToMm;
+          // v12: a retry (own path blocked on the way out) backs up only kRetryBackMm
+          const bool budgetUsed = used >= _revBudget || (_swingRetry && used >= kRetryBackMm);
+          if (reached || budgetUsed || rearBlocked || now - _backStartMs > kSwingMaxMs) {
+            _revBudget = fmaxf(0.0f, _revBudget - used);
+            snprintf(_evBuf, sizeof _evBuf, "Bypass: backed straight %.0f cm%s, curving out %s",
+                     used / 10.0f,
+                     reached ? "" : rearBlocked ? " (close behind)"
+                     : budgetUsed ? (_swingRetry ? " (retry)" : " (budget used)") : " (time)",
+                     _dir > 0 ? "LEFT" : "RIGHT");
+            _event = _evBuf;
+            enter(State::OUT, now);
+            break;
+          }
+          if (stalled(nowDist, yaw, now)) {
+            _revBudget = 0.0f;                       // no more reversing for this obstacle
+            _event = "Bypass: straight back not moving either (1.5 s): stopping";
+            _swingMode = SW_PAUSE_BLOCK;
+            _pause0 = now;
+            break;                                   // l = r = 0
+          }
+          heading(yaw, _backYaw, -kReverseCmd, l, r);
+          break;
+        }
+
+        // ---- reverse curve (SW_CURVE)
+        // v11: stall guard. Not moving (LiDAR distance and heading unchanged) for kStallMs while
+        // the applied command is large: stop pushing, then straight back.
+        if (stalled(nowDist, yaw, now)) {
+          _revBudget = fmaxf(0.0f, _revBudget - used);
+          snprintf(_evBuf, sizeof _evBuf,
+                   "Bypass: reverse curve not moving (%.0f cm, %+.0f deg): stopping, then straight back",
+                   used / 10.0f, wrapDeg(yaw - _swingStartYaw));
+          _event = _evBuf;
+          _swingMode = SW_PAUSE_BACK;
+          _pause0 = now;
+          break;                                     // l = r = 0
+        }
         bool stuck = false;
         if (now - _swingWinMs >= kSwingNoRotMs) {
           stuck = fabsf(wrapDeg(yaw - _swingWinYaw)) < 3.0f;
           _swingWinMs = now;
           _swingWinYaw = yaw;
         }
-        // 2026-11-21: backwards travel MEASURED: the obstacle's distance from the LiDAR grows by
-        // the reverse (turning about the rover centre hardly changes it). The wheel estimate
-        // (2x) and the time only as limits.
-        const float nowDist = sectorMinMm(s, -60, 60);
-        const float measured = (_swingDist0 < 9e8f && nowDist < 9e8f) ? nowDist - _swingDist0 : 0.0f;
-        const float est = _swingFwd0 - _fwd;            // dead-reckoned mm backwards
-        const float used = fmaxf(measured, 0.5f * est);
         const bool farBack = used >= _revBudget || est > kSwingMaxMm;
         const bool atAngle = err * _dir <= 5.0f;
         const bool done = _swingRetry ? used >= fminf(kRetryBackMm, _revBudget) : atAngle;
@@ -419,8 +656,13 @@ public:
           if (_state != State::ALIGN && _outRetries < 3 && _revBudget >= 100.0f) {
             ++_outRetries;
             _laneExtra += 150.0f;        // and shift a bit further out before passing
-            _event = "Bypass: too close, another reverse curve";
-            startSwing(s, now, true);
+            if (kStraightBackFirst) {    // v12: straight back a little more, then curve out again
+              _event = "Bypass: too close, backing straight a little more";
+              startRetryBack(s, now);
+            } else {
+              _event = "Bypass: too close, another reverse curve";
+              startSwing(s, now, true);
+            }
             break;
           }
           if (!_pathPauseMs) { _pathPauseMs = now ? now : 1; _event = "Bypass: own path blocked, waiting"; }
@@ -461,9 +703,10 @@ public:
         }
         // 2026-11-22: the obstacle is BESIDE the rover (nothing of it ahead of the rover's front
         // any more): curve back by the same 45 degrees at once
-        else if (_state == State::PASS && now - _since > 500 && !obstacleAhead()) {
+        // v12: only when the WHOLE obstacle is behind the rover (was: nothing of it ahead)
+        else if (_state == State::PASS && now - _since > 500 && obstacleClearBehind()) {
           if (_trk) {
-            _event = "Bypass: obstacle beside, curving back 45 deg";
+            _event = "Bypass: obstacle behind, curving back 45 deg";
             enter(fabsf(_lat) <= kRejoinLatMm ? State::ALIGN : State::BACK, now);
           } else {
             // 2026-11-23: not ahead and not beside (it went away): curve back 45 deg as well.
@@ -488,8 +731,10 @@ public:
           _event = "Bypass: close to the obstacle, straightening";
           enter(State::ALIGN, now);
         }
-        else if (_state == State::BACK && (_dir * _lat <= 0.50f * fabsf(_latTarget) ||
-                                            fabsf(wrapDeg(yaw - want)) <= 10.0f ||
+        // v12: drive back at 45 deg until only kAlignLeadMm is left to the route line (was: halfway
+        // or as soon as 45 deg were reached); a wall within 40 cm or kBackMaxMs end it as well
+        else if (_state == State::BACK && (_dir * _lat <= kAlignLeadMm ||
+                                            now - _since > kBackMaxMs ||
                                             wallTooClose(s, -_dir, true))) {
           _event = "Bypass: back near the route line, straightening";
           enter(State::ALIGN, now);
@@ -531,6 +776,8 @@ public:
 
   // Applied (ramped) wheel commands: dead reckoning relative to the route line.
   void noteAppliedDrive(float l, float r, uint32_t now) {
+    _appL = l;   // v11: for the stall guard
+    _appR = r;
     if (_lastMs && owns() && isfinite(_yaw) && isfinite(_route)) {
       const float dt = constrain((now - _lastMs) * 0.001f, 0.0f, 0.1f);
       const float v = 0.5f * (l + r) * kMPerSecPerCmd * 1000.0f;   // mm/s, signed
@@ -551,7 +798,10 @@ public:
       case State::BACK: return "bypass: S-curve back";
       case State::ALIGN: return "bypass: straightening";
       case State::BLOCKED: return "obstacle: both sides blocked";
-      case State::SWING: return _dir > 0 ? "bypass: reverse curve, nose LEFT" : "bypass: reverse curve, nose RIGHT";
+      case State::SWING:
+        if (_swingMode == SW_BACK) return "bypass: backing straight";
+        if (_swingMode != SW_CURVE) return "bypass: stuck, stopping";
+        return _dir > 0 ? "bypass: reverse curve, nose LEFT" : "bypass: reverse curve, nose RIGHT";
       default: break;
     }
     return "?";
@@ -566,7 +816,7 @@ public:
       case State::BACK: return "Bypass: back";
       case State::ALIGN: return "Bypass: straighten";
       case State::BLOCKED: return "Obstacle: blocked";
-      case State::SWING: return "Bypass: turning back";
+      case State::SWING: return _swingMode == SW_BACK ? "Bypass: backing" : "Bypass: turning back";
       default: return "";
     }
   }
@@ -675,6 +925,10 @@ private:
       if (mm < 200) continue;
       const float rx = x * c + y * sn, ry = -x * sn + y * c;   // route frame, + = left
       if (rx < rxMin || rx > rxMax || ry * side <= 0.0f) continue;
+      // v12: the tracked obstacle itself is not a wall (host simulation: its edge ended the curve
+      // out at once with "wall 40 cm")
+      if (_trk && rx >= _tx0 - 150.0f && rx <= _tx1 + 150.0f && ry >= _ty0 - 150.0f &&
+          ry <= _ty1 + 150.0f) continue;
       if (fabsf(ry) < kHalfWidthMm + kWallLimitMm) return true;
     }
     return false;
@@ -735,8 +989,28 @@ private:
   bool obstacleAhead() const { return _trk && _tx1 > 200.0f; }
   // the whole obstacle behind the rover's centre (lost = behind)
   bool obstacleBehind() const { return !_trk || _tx1 < -150.0f; }
+  // v12: the whole obstacle behind the rover's rear (lost = behind)
+  bool obstacleClearBehind() const { return !_trk || _tx1 < -kBehindMm; }
   // forward progress since the side was chosen: measured on the obstacle while tracked
   float progressMm() const { return _trk ? _tx0Plan - _tx0 : _fwd - _fwdAtPlan; }
+
+  // v11: true when the rover has not moved for kStallMs although the APPLIED command is at least
+  // kStallArmCmd. Moving = the LiDAR distance changed by kStallMoveMm or the heading by
+  // kStallTurnDeg since the reference; every movement (or a small command) restarts the window.
+  // Nothing seen ahead (dist >= 9e8): cannot judge, never "stalled".
+  bool stalled(float dist, float yaw, uint32_t now) {
+    const bool armed = fmaxf(fabsf(_appL), fabsf(_appR)) >= kStallArmCmd;
+    if (!armed || !_stallRefSet || dist >= 9e8f ||
+        fabsf(dist - _stallDist) >= kStallMoveMm ||
+        fabsf(wrapDeg(yaw - _stallYaw)) >= kStallTurnDeg) {
+      _stallMs0 = now;
+      _stallDist = dist;
+      _stallYaw = yaw;
+      _stallRefSet = true;
+      return false;
+    }
+    return now - _stallMs0 >= kStallMs;
+  }
 
   template <class S> void startSwing(const S& s, uint32_t now, bool retry = false) {
     _swingRetry = retry;
@@ -745,9 +1019,50 @@ private:
     _swingStartYaw = _yaw;
     _swingFwd0 = _fwd;
     _swingDist0 = sectorMinMm(s, -60, 60);   // 2026-11-21: measured reverse (see SWING)
+    _swingMode = SW_CURVE;                   // v11
+    _stallRefSet = false;
     enter(State::SWING, now);
   }
   void failSide() { _failed |= (_dir > 0) ? SIDE_LEFT : SIDE_RIGHT; }
+  // v12: distance along the rover's axis to the nearest thing in its corridor (out to 3 m),
+  // 1e9 = nothing. Used to measure the straight back.
+  template <class S> static float corridorGapMm(const S& s) {
+    float g = 1e9f;
+    for (int a = -60; a <= 60; ++a) {
+      const uint16_t mm = s.lidarBinMm(S::lidarBin(a));
+      if (mm < 200 || mm > 3000) continue;
+      const float x = mm * cosf(a * 0.01745329252f), y = mm * sinf(a * 0.01745329252f);
+      if (fabsf(y) <= kHalfWidthMm + kMarginMm && x < g) g = x;
+    }
+    return g;
+  }
+  // v12: straight back first (before the sides are measured), on the current heading
+  template <class S> void startBackFirst(const S& s, uint32_t now) {
+    _trk = false;
+    _backFirst = true;
+    _swingRetry = false;
+    _swingMode = SW_BACK;
+    _backYaw = _yaw;
+    _swingStartYaw = _yaw;
+    _swingFwd0 = _fwd;
+    _swingDist0 = corridorGapMm(s);
+    _backStartMs = now;
+    _stallRefSet = false;
+    enter(State::SWING, now);
+  }
+  // v12: own path blocked on the way out: straight back kRetryBackMm on the current heading
+  template <class S> void startRetryBack(const S& s, uint32_t now) {
+    _backFirst = false;
+    _swingRetry = true;
+    _swingMode = SW_BACK;
+    _backYaw = _yaw;
+    _swingStartYaw = _yaw;
+    _swingFwd0 = _fwd;
+    _swingDist0 = sectorMinMm(s, -60, 60);
+    _backStartMs = now;
+    _stallRefSet = false;
+    enter(State::SWING, now);
+  }
 
   // The obstacle: nearest return in the route corridor ahead (within 2.5 m), grown to both sides
   // over neighbouring LiDAR returns closer than kClusterGapMm to the previous one (up to 3
@@ -817,7 +1132,7 @@ private:
     // 2026-11-22: a side counts only with 0.2 m to spare: this rover curves wide, and squeezing
     // through a gap that is only just wide enough ended with it wedged at the facade (narrow E
     // colonnade in the simulation). Both sides too narrow: wait for the obstacle to go.
-    const float needSide = need + 200.0f;
+    const float needSide = fmaxf(need + 200.0f, kMinSideRoomMm);   // v12b
     const uint8_t allowed = _sides & (uint8_t)~_failed;   // 2026-11-21: not a side that just failed
     const bool okL = (allowed & SIDE_LEFT) && gapL >= needSide && (yMax + hwm) <= kMaxShiftMm;
     const bool okR = (allowed & SIDE_RIGHT) && gapR >= needSide && (-yMin + hwm) <= kMaxShiftMm;
@@ -840,12 +1155,15 @@ private:
     // A side whose gap is only just wide enough ("tight", < need + 0.4 m) loses against a roomy
     // one: this rover curves wide and would end up at the wall / pillar on a tight side.
     int dir = okL ? +1 : -1;
-    if (okL && okR) {
+    if (okL && okR && kPreferLeft) {
+      dir = +1;                         // v12: both free -> LEFT (tight or not)
+    } else if (okL && okR) {
       const bool tightL = gapL < need + 400.0f, tightR = gapR < need + 400.0f;
       const float wayL = yMax + hwm, wayR = -yMin + hwm;      // sideways shift needed
       if (tightL != tightR) dir = tightL ? -1 : +1;
       // 2026-11-23 (v8): RIGHT unless the right way round is clearly longer (> 0.5 m more shift):
       // going round on the left needs right turns, which this rover can hardly make (kWeakLeft)
+      else if (kPreferLeft) dir = +1;   // v12: team plan, left first
       else if (kPreferRight && wayR <= wayL + 500.0f) dir = -1;
       else if (fabsf(wayL - wayR) > 150.0f) dir = (wayL < wayR) ? +1 : -1;
       else dir = (gapL >= gapR) ? +1 : -1;
@@ -864,7 +1182,9 @@ private:
              fminf(gapL, 9999.0f) / 1000.0f, fminf(gapR, 9999.0f) / 1000.0f);
     _event = _evBuf;
     // 2026-11-21: short reverse curve first while the 50 cm budget lasts, else curve out forward
-    if (_revBudget >= 100.0f && sectorMinMm(s, 150, 210) >= kRearClearMm) startSwing(s, now);
+    // v12: with kStraightBackFirst the reversing is already done: straight into the curve out
+    if (!kStraightBackFirst && _revBudget >= 100.0f && sectorMinMm(s, 150, 210) >= kRearClearMm)
+      startSwing(s, now);
     else enter(State::OUT, now);
   }
 
@@ -883,6 +1203,11 @@ private:
     if (kWeakLeft && cmd > 0.0f && c > 0.0f && lim > 0.0f) {
       l = fminf(cmd + c, kSwingOuterCmd);
       r = fmaxf(0.0f, cmd * (1.0f - c / lim));
+    }
+    // v12: the same for a forward LEFT turn (0 / 0.35 at full correction)
+    else if (kInnerToZeroLeft && cmd > 0.0f && c < 0.0f && lim > 0.0f) {
+      r = fminf(cmd - c, kSwingOuterCmd);
+      l = fmaxf(0.0f, cmd * (1.0f + c / lim));
     }
   }
 
@@ -912,6 +1237,17 @@ private:
   int _dir = 1;
   uint8_t _laneOk = 0;
   uint8_t _sides = SIDE_BOTH;
+  // v11 (2026-12-01): stall guard / straight-back fallback / ramp rule
+  enum : uint8_t { SW_CURVE = 0, SW_PAUSE_BACK, SW_BACK, SW_PAUSE_BLOCK, SW_PAUSE_CHECK };
+  bool _backFirst = false;   // v12: the straight back before the sides are measured
+  uint8_t _swingMode = SW_CURVE;
+  bool _stallRefSet = false;
+  uint32_t _stallMs0 = 0, _pause0 = 0, _backStartMs = 0;
+  float _stallDist = 0.0f, _stallYaw = 0.0f, _backYaw = 0.0f;
+  float _appL = 0.0f, _appR = 0.0f;
+  bool _pitchLevelSet = false;
+  float _pitchLevel = 0.0f, _pitchSum = 0.0f;
+  uint16_t _pitchN = 0;
   const char* _event = nullptr;
   char _evBuf[80] = "";
 };
